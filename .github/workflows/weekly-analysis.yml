@@ -186,7 +186,10 @@ jobs:
           sh("already_done", bool(daily.get("already_completed_today")))
           PY
           )"
-            if [ "$already_done" = "True" ] || [ "$status" = "completed" ] || [ "$daily_status" = "completed" ]; then
+            # In-memory status can be "completed" for the snapshot the worker
+            # started against while tickers added mid-sync leave the live
+            # checkpoint partial. Only the daily checkpoint counts.
+            if [ "$already_done" = "True" ] || [ "$daily_status" = "completed" ]; then
               echo "Sync finished successfully"
               exit 0
             fi
