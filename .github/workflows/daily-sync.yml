@@ -211,11 +211,13 @@ jobs:
               """Wait while a live worker runs; resume a zombie or partial checkpoint."""
               daily = payload.get("daily") or {}
               running = bool(payload.get("running"))
-              status = str(payload.get("status") or "")
               daily_status = str(daily.get("status") or "")
               can_resume = bool(daily.get("can_resume"))
               already_done = bool(daily.get("already_completed_today"))
-              if already_done or status == "completed" or daily_status == "completed":
+              # In-memory status can be "completed" for the snapshot the worker
+              # started against while tickers added mid-sync leave the live
+              # checkpoint partial. Only the daily checkpoint counts.
+              if already_done or daily_status == "completed":
                   return "success"
               # running=true is the only liveness signal. status==running with
               # running false is the zombie left after a dead worker.
