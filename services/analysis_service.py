@@ -17,7 +17,11 @@ from rag_graphs.research_graph.nodes.gather_policy import gather_policy
 from rag_graphs.research_graph.nodes.gather_prices import gather_prices
 from rag_graphs.research_graph.nodes.persist_report import persist_report
 from rag_graphs.research_graph.nodes.run_kronos import run_kronos
-from rag_graphs.research_graph.nodes.synthesize_decision import synthesize_decision
+from rag_graphs.research_graph.nodes.synthesize_decision import (
+    core_baseline_from_report,
+    sentiment_data_from_core_factors,
+    synthesize_decision,
+)
 from db.db_factory import get_db_client
 from services import run_checkpoint_service as rcs
 from services.analysis_failure_service import record_failed_analysis
@@ -853,17 +857,21 @@ class AnalysisService:
                 raise RuntimeError("Analysis cancelled")
 
         ticker = str(report["ticker"]).upper()
+        factor_scores = report.get("factor_scores") or {}
         state: dict[str, Any] = {
             "ticker": ticker,
             "report_type": "deep",
             "sections_markdown": core_sections_for_continue(report.get("sections")),
-            "factor_scores": report.get("factor_scores") or {},
+            "factor_scores": factor_scores,
             "live_price": report.get("live_price") or 0.0,
             "fundamental_data": {},
             "market_data": {},
-            "sentiment_data": {},
+            "sentiment_data": sentiment_data_from_core_factors(factor_scores),
             "errors": [],
         }
+        baseline = core_baseline_from_report(report)
+        if baseline is not None:
+            state["core_baseline"] = baseline
 
         stages: list[tuple[str, Callable[[Any], dict[str, Any]]]] = [
             ("gather_prices", gather_prices),

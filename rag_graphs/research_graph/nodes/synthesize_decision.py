@@ -29,7 +29,14 @@ from config.report_config import (
     compute_factor_scores,
     inputs_have_real_fundamentals,
 )
-from config.score_composite import composite_score
+from config.score_composite import (
+    DIMENSION_LABELS,
+    DIMENSION_WEIGHTS,
+    composite_score,
+    levels_from_decision,
+    parse_construction_levels,
+    same_day_jump_note,
+)
 from rag_graphs.research_graph.state import ResearchState
 from services.outcome_service import hold_outcome_rule
 from services.portfolio_context_service import portfolio_markdown_for
@@ -227,6 +234,81 @@ def decision_system_prompt(report_type: str | None) -> str:
     if (report_type or "core").strip().lower() == "deep":
         return DECISION_SYSTEM
     return DECISION_SYSTEM.rstrip() + "\n\n" + CORE_DEEP_REQUEST_GUIDANCE
+
+
+def morning_baseline_instructions(baseline: Any) -> str:
+    """Tell a same-day deep decision to start from the morning core marks.
+
+    The model may still amend a mark. The server recomputes the score.
+    """
+    if not isinstance(baseline, Mapping):
+        return ""
+    try:
+        score = int(baseline.get("score"))
+    except (TypeError, ValueError):
+        return ""
+    levels = baseline.get("levels") if isinstance(baseline.get("levels"), Mapping) else {}
+    present = [
+        f"{DIMENSION_LABELS[key]} {int(levels[key])}"
+        for key in DIMENSION_WEIGHTS
+        if levels.get(key) is not None
+    ]
+    if present:
+        marks = "Morning marks: " + " · ".join(present) + "."
+        guidance = (
+            "Start from these marks. Amend a mark only when new material contradicts it. "
+            "New material is flows, policy, lockup, Kronos, debate, and refreshed "
+            "catalysts or prices. You may amend the rating and the score when that "
+            "new material warrants a change."
+        )
+    else:
+        marks = "Morning component marks were not on the core report."
+        guidance = (
+            "Score the five marks from the research, including the new sections. "
+            "You may amend the rating and the score."
+        )
+    return (
+        "Morning core baseline for this same-day deep report. "
+        f"Core score {score:+d}. {marks} {guidance}"
+    )
+
+
+def core_baseline_from_report(report: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Morning score and 1–5 marks from a same-day core report, when stored."""
+    if not isinstance(report, Mapping):
+        return None
+    rating = report.get("rating") or {}
+    if isinstance(rating, str):
+        try:
+            rating = json.loads(rating)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(rating, Mapping):
+        return None
+    try:
+        score = int(rating.get("score"))
+    except (TypeError, ValueError):
+        return None
+    levels = parse_construction_levels(str(rating.get("reasoning") or ""))
+    return {"score": score, "levels": levels}
+
+
+def sentiment_data_from_core_factors(factor_scores: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Rebuild the StockTwits input that compute_factor_scores stored as sentiment.
+
+    An empty dict is not a gathered read. Callers that gathered a fresh feed
+    should keep that feed instead of this seed.
+    """
+    if not isinstance(factor_scores, Mapping) or "sentiment" not in factor_scores:
+        return {}
+    raw = factor_scores.get("sentiment")
+    if isinstance(raw, bool):
+        return {}
+    try:
+        pct = int(raw)
+    except (TypeError, ValueError):
+        return {}
+    return {"stocktwits": {"bullish_pct": max(0, min(100, pct))}}
 
 
 def _deep_request_from_decision(
@@ -624,6 +706,10 @@ Also fill request_deep and request_deep_reason. request_deep is true only when
 flows, policy, lockup, or debate could change or settle this week's call, and
 then request_deep_reason is one non-empty line. Otherwise request_deep is false
 and the reason is empty."""
+    if report_type == "deep":
+        baseline_text = morning_baseline_instructions(state.get("core_baseline"))
+        if baseline_text:
+            human += "\n\n" + baseline_text
     prompt = ChatPromptTemplate.from_messages([
         ("system", decision_system_prompt(report_type)),
         ("human", human),
@@ -722,6 +808,17 @@ and the reason is empty."""
         posture=decision.posture or "",
         position_note=decision.position_note or "",
     )
+    if report_type == "deep":
+        baseline = state.get("core_baseline")
+        if isinstance(baseline, Mapping):
+            jump_note = same_day_jump_note(
+                baseline.get("score"),
+                score,
+                baseline.get("levels") if isinstance(baseline.get("levels"), Mapping) else None,
+                levels_from_decision(decision),
+            )
+            if jump_note:
+                construction = f"{construction}\n{jump_note}"
 
     entry_levels = {
         "entry": entry,

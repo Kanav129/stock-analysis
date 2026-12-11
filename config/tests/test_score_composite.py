@@ -3,6 +3,8 @@ from config.score_composite import (
     apply_action_cap,
     composite_score,
     map_level,
+    parse_construction_levels,
+    same_day_jump_note,
     weighted_raw_score,
 )
 
@@ -86,3 +88,67 @@ def test_hold_action_does_not_pin_constructive_mix_to_band_edge():
     score, _ = composite_score(_decision(levels, action="hold"))
     assert score == 25
     assert rating_from_score(score) == "ACCUMULATE"
+
+
+NVDA_CORE_LINE = (
+    "Score construction: fund 5 · val 5 · setup 3 · mom 2 · sent 4 · hold → +50 BUY"
+)
+
+
+def test_parse_construction_levels_reads_morning_marks():
+    levels = parse_construction_levels(
+        "### Score construction\n" + NVDA_CORE_LINE + "\n\nNVDA presents an extreme dichotomy."
+    )
+    assert levels == {
+        "fundamental_health": 5,
+        "valuation": 5,
+        "this_week_setup": 3,
+        "technical_momentum": 2,
+        "sentiment_and_news": 4,
+    }
+
+
+def test_parse_construction_levels_returns_none_without_the_line():
+    assert parse_construction_levels("HOLD is the prudent this-week call.") is None
+
+
+def test_same_day_jump_note_names_core_deep_and_moved_marks():
+    note = same_day_jump_note(
+        50,
+        8,
+        {
+            "fundamental_health": 5,
+            "valuation": 5,
+            "this_week_setup": 3,
+            "technical_momentum": 2,
+            "sentiment_and_news": 4,
+        },
+        {
+            "fundamental_health": 4,
+            "valuation": 4,
+            "this_week_setup": 2,
+            "technical_momentum": 2,
+            "sentiment_and_news": 3,
+        },
+    )
+    assert note is not None
+    assert "core +50" in note
+    assert "deep +8" in note
+    assert "fund 5→4" in note
+    assert "val 5→4" in note
+    assert "setup 3→2" in note
+    assert "sent 4→3" in note
+    assert "mom" not in note
+
+
+def test_same_day_jump_note_is_silent_at_15_points():
+    assert same_day_jump_note(0, 15, {}, {}) is None
+    assert same_day_jump_note(0, -15, {}, {}) is None
+
+
+def test_same_day_jump_note_fires_above_15_without_marks():
+    note = same_day_jump_note(0, 16, None, None)
+    assert note is not None
+    assert "core +0" in note
+    assert "deep +16" in note
+    assert "Morning component marks were not available" in note
