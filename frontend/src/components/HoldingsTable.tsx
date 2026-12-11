@@ -126,13 +126,17 @@ export function HoldingsTable({
   holdings,
   ratings,
   quotes,
+  redactPersonal = false, // pragma: allowlist secret
 }: {
   holdings: Holding[];
   ratings: StockRating[];
   quotes?: Record<string, StockQuote>;
+  /** Hide quantity, value, and P&L. Used for guests and for guest-prefetched rows. */
+  redactPersonal?: boolean;
 }) {
   const guest = isGuest();
-  const visibleColumns = guest
+  const redact = guest || redactPersonal;
+  const visibleColumns = redact
     ? COLUMNS.filter((col) => !PERSONAL_SORT_KEYS.has(col.key))
     : COLUMNS;
   const ratingMap = useMemo(
@@ -204,7 +208,7 @@ export function HoldingsTable({
   if (!holdings.length) {
     return (
       <p className="text-sm text-[var(--color-text-secondary)]">
-        {guest ? (
+        {redact ? (
           'No holdings to show.'
         ) : (
           <>
@@ -253,7 +257,7 @@ export function HoldingsTable({
                 {h.ticker}
               </Link>
             </td>
-            {guest ? null : (
+            {redact ? null : (
               <td className="font-mono">
                 <SensitiveValue>{h.quantity != null ? h.quantity.toFixed(2) : '—'}</SensitiveValue>
               </td>
@@ -261,7 +265,7 @@ export function HoldingsTable({
             <td className="font-mono">{fmt(h.market_price ?? q?.latest_close)}</td>
             <td><DeltaValue value={q?.change_pct} /></td>
             <td><Sparkline data={q?.spark ?? []} /></td>
-            {guest ? null : (
+            {redact ? null : (
               <>
                 <td className="font-mono">
                   <SensitiveValue>{fmt(h.market_value)}</SensitiveValue>

@@ -147,7 +147,13 @@ class HoldingsService:
         return found
 
     def _latest_closes(self, tickers: list[str]) -> dict[str, dict[str, Any]]:
-        """Fetch latest close price and date per ticker from stock_data."""
+        """Latest close per ticker.
+
+        Recent bars only (7 days) so the ticker/bar_ts index stays selective.
+        An unbounded ``DISTINCT ON (ticker) ORDER BY bar_ts DESC`` scans the
+        whole intraday ladder and made ``GET /desk/snapshot`` take ~17s.
+        Tickers with no recent bar fall back to the latest daily close.
+        """
         if not tickers:
             return {}
         db = get_db_client()
@@ -155,11 +161,36 @@ class HoldingsService:
             """
             SELECT DISTINCT ON (ticker) ticker, close, bar_ts
             FROM stock_data
-            WHERE ticker IN %s AND close IS NOT NULL
+            WHERE ticker IN %s
+              AND close IS NOT NULL
+              AND bar_ts >= NOW() - INTERVAL '7 days'
             ORDER BY ticker, bar_ts DESC
             """,
             (tuple(tickers),),
         )
+        found = self._close_rows(rows)
+        missing = [ticker for ticker in tickers if ticker not in found]
+        if missing:
+            fallback_rows, _ = db.fetch_query(
+                (
+                    """
+                SELECT DISTINCT ON (ticker) ticker, close, bar_ts
+                FROM """
+                    + "stock_data"  # pragma: allowlist secret
+                    + """
+                WHERE ticker IN %s
+                  AND bar_interval = '1d'
+                  AND close IS NOT NULL
+                ORDER BY ticker, bar_ts DESC
+                """
+                ),
+                (tuple(missing),),
+            )
+            found.update(self._close_rows(fallback_rows))
+        return found
+
+    @staticmethod
+    def _close_rows(rows: list[Any]) -> dict[str, dict[str, Any]]:
         return {
             row[0]: {
                 "close": float(row[1]) if row[1] is not None else None,
@@ -345,6 +376,7 @@ class HoldingsService:
                 WHERE ticker IN %s
                   AND bar_interval = '1d'
                   AND close IS NOT NULL
+                  AND date >= CURRENT_DATE - INTERVAL '40 days'
             ) ranked
             WHERE rn <= 2
             """,
@@ -360,8 +392,13 @@ class HoldingsService:
                 prior[ticker] = price
         return {t: prior.get(t, latest[t]) for t in latest}
 
-    def portfolio_summary(self) -> dict[str, Any]:
-        holdings = self.get_current_holdings()
+    def portfolio_summary(
+        self, holdings: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        # Callers that already loaded the book (desk snapshot) pass it in.
+        # get_current_holdings() repeats the price lookup, which dominated snapshot time.
+        if holdings is None:
+            holdings = self.get_current_holdings()
         total_value = sum(h.get("market_value") or 0 for h in holdings)
         total_pnl = sum(h.get("unrealized_pnl") or 0 for h in holdings)
         price_dates = [h.get("price_date") for h in holdings if h.get("price_date")]

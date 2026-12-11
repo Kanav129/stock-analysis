@@ -30,9 +30,11 @@ class DeskSnapshotService:
 
     def get_snapshot(self) -> dict[str, Any]:
         holdings = self._holdings.get_current_holdings()
-        summary = self._holdings.portfolio_summary()
+        summary = self._holdings.portfolio_summary(holdings)
         meta = self._holdings.sync_metadata()
-        watch_items = self._watchlist.list_items()
+        # Raw rows only. Enrichment would rescan prices and every rating;
+        # the snapshot already loads both for the desk universe below.
+        watch_items = self._watchlist.list_items(enrich=False)  # pragma: allowlist secret
 
         holdings_tickers = [
             str(h.get("ticker", "")).strip().upper()
@@ -57,6 +59,7 @@ class DeskSnapshotService:
             if quote_tickers
             else {}
         )
+        watch_items = annotate_watch_items(watch_items, ratings, quotes)
 
         return {
             "holdings": {
@@ -90,6 +93,37 @@ class DeskSnapshotService:
             if len(out) >= MAX_QUOTE_TICKERS:
                 break
         return out
+
+
+def annotate_watch_items(
+    items: list[dict[str, Any]],
+    ratings: list[dict[str, Any]],
+    quotes: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach rating and last price without another database round trip."""
+    if not isinstance(items, list):
+        return items
+    rating_map = {
+        str(row.get("ticker", "")).upper(): row
+        for row in ratings
+        if isinstance(row, dict)
+    }
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ticker = str(item.get("ticker", "")).upper()
+        rating = rating_map.get(ticker)
+        quote = quotes.get(ticker) if isinstance(quotes, dict) else None
+        item["rating"] = rating.get("rating") if rating else None
+        item["score"] = rating.get("score") if rating else None
+        item["report_type"] = rating.get("report_type") if rating else None
+        item["analysis_failed"] = bool(rating and rating.get("analysis_failed"))
+        item["analysis_error"] = rating.get("analysis_error") if rating else None
+        item["failed_at"] = rating.get("failed_at") if rating else None
+        item["latest_price"] = quote.get("latest_close") if isinstance(quote, dict) else None
+        item["price_date"] = quote.get("as_of") if isinstance(quote, dict) else None
+        item["description"] = WatchlistService._build_description(item, rating)
+    return items
 
 
 desk_snapshot_service = DeskSnapshotService()

@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { isLoggedIn, setAuthSession } from '../auth';
 import { useBackendWake } from '../hooks/useBackendWake';
+import { useGuestDeskPrefetch } from '../hooks/useGuestDeskPrefetch';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 
 export function LoginPage() {
@@ -10,6 +11,7 @@ export function LoginPage() {
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from || '/';
   const wakeStatus = useBackendWake();
+  useGuestDeskPrefetch();
 
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);

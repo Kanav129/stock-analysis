@@ -67,6 +67,19 @@ def test_get_snapshot_batches_quotes_once():
     ratings_svc.get_latest_ratings.assert_called_once_with(["AAPL", "NVDA", "PLTR"])
     expected_quotes = [*MARKET_TICKERS, "AAPL", "NVDA", "PLTR"]
     quotes_svc.get_quotes.assert_called_once_with(expected_quotes, spark_days=SPARK_DAYS)
+    holdings_svc.get_current_holdings.assert_called_once()
+    holdings_svc.portfolio_summary.assert_called_once()
+    assert [row["ticker"] for row in holdings_svc.portfolio_summary.call_args.args[0]] == [
+        "AAPL",
+        "NVDA",
+    ]
+    watchlist_svc.list_items.assert_called_once_with(enrich=False)  # pragma: allowlist secret
+    pltr, aapl = snap["watchlist"]["items"]
+    assert pltr["rating"] is None
+    assert pltr["latest_price"] is None
+    assert aapl["rating"] == "BUY"
+    assert aapl["score"] == 40
+    assert aapl["latest_price"] == 190.0
 
 
 def test_get_snapshot_empty_desk_still_returns_market_quotes():
@@ -96,5 +109,7 @@ def test_get_snapshot_empty_desk_still_returns_market_quotes():
 
     ratings_svc.get_latest_ratings.assert_not_called()
     quotes_svc.get_quotes.assert_called_once_with(list(MARKET_TICKERS), spark_days=SPARK_DAYS)
+    watchlist_svc.list_items.assert_called_once_with(enrich=False)  # pragma: allowlist secret
+    holdings_svc.portfolio_summary.assert_called_once_with([])
     assert snap["meta"]["desk_tickers"] == []
     assert "SPY" in snap["quotes"]["quotes"]

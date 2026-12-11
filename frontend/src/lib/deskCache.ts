@@ -1,11 +1,15 @@
 /** Session cache so Desk remounts paint instantly while network refreshes. */
 
 /** Bump when cached payload shape changes (e.g. desk snapshot aggregate). */
-const KEY = 'desk_session_cache_v4';
+const KEY = 'desk_session_cache_v5';
 const MAX_AGE_MS = 15 * 60_000;
+
+export type DeskCacheRole = 'admin' | 'guest';
 
 export type DeskSessionCache = {
   at: number;
+  /** Who the snapshot belongs to. Guest rows omit portfolio dollars. */
+  role?: DeskCacheRole;
   snapshot?: unknown;
   holdingsSortKey?: string;
   holdingsSortDir?: 'asc' | 'desc';

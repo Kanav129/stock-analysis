@@ -45,3 +45,17 @@ export function clearAuthToken(): void {
 export function isLoggedIn(): boolean {
   return Boolean(getAuthToken());
 }
+
+/**
+ * A 401 clears the session only when the failed request used that session.
+ * Login-page prefetch sends the public guest token explicitly. If the user
+ * signs in as admin while that request is still in flight, a 401 on the
+ * guest call must not wipe the admin session.
+ */
+export function unauthorizedShouldClearSession(
+  requestToken: string | null | undefined,
+  sessionToken: string | null,
+): boolean {
+  if (requestToken === undefined) return true;
+  return requestToken === sessionToken;
+}
