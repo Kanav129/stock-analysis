@@ -92,14 +92,18 @@ class WatchlistService:
         missing = [ticker for ticker in tickers if ticker not in result]
         if missing:
             fallback_rows, fallback_cols = db.fetch_query(
-                """
+                (
+                    """
                 SELECT DISTINCT ON (ticker) ticker, close, bar_ts AS date
-                FROM stock_data  # pragma: allowlist secret
+                FROM """
+                    + "stock_data"  # pragma: allowlist secret
+                    + """
                 WHERE ticker = ANY(%s)
                   AND bar_interval = '1d'
                   AND close IS NOT NULL
                 ORDER BY ticker, bar_ts DESC
-                """,
+                """
+                ),
                 (missing,),
             )
             result.update(WatchlistService._price_rows(fallback_rows, fallback_cols))

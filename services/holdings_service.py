@@ -172,14 +172,18 @@ class HoldingsService:
         missing = [ticker for ticker in tickers if ticker not in found]
         if missing:
             fallback_rows, _ = db.fetch_query(
-                """
+                (
+                    """
                 SELECT DISTINCT ON (ticker) ticker, close, bar_ts
-                FROM stock_data  # pragma: allowlist secret
+                FROM """
+                    + "stock_data"  # pragma: allowlist secret
+                    + """
                 WHERE ticker IN %s
                   AND bar_interval = '1d'
                   AND close IS NOT NULL
                 ORDER BY ticker, bar_ts DESC
-                """,
+                """
+                ),
                 (tuple(missing),),
             )
             found.update(self._close_rows(fallback_rows))

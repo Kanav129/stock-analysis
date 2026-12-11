@@ -6,6 +6,14 @@ from services.holdings_service import HoldingsService
 from services.watchlist_service import WatchlistService
 
 
+def assert_postgres_query_text(sql: str) -> None:
+    """Postgres does not treat '#' as a comment, so a Python pragma in the string is a syntax error."""
+    assert "#" not in sql
+    assert "--" not in sql
+    assert "/*" not in sql
+    assert "pragma" not in sql.lower()
+
+
 @patch("services.holdings_service.get_db_client")
 def test_latest_closes_uses_recent_window_then_daily_fallback(mock_get_db):
     db = MagicMock()
@@ -24,6 +32,8 @@ def test_latest_closes_uses_recent_window_then_daily_fallback(mock_get_db):
     second_sql = db.fetch_query.call_args_list[1].args[0]
     assert "INTERVAL '7 days'" in first_sql
     assert "bar_interval = '1d'" in second_sql
+    assert_postgres_query_text(first_sql)
+    assert_postgres_query_text(second_sql)
     assert db.fetch_query.call_args_list[1].args[1] == (("MSFT",),)
 
 
@@ -50,6 +60,7 @@ def test_prior_daily_closes_bounds_the_window(mock_get_db):
     sql = db.fetch_query.call_args.args[0]
     assert "bar_interval = '1d'" in sql
     assert "INTERVAL '40 days'" in sql
+    assert_postgres_query_text(sql)
 
 
 @patch.object(HoldingsService, "_latest_snapshot_time", return_value=None)
@@ -109,10 +120,33 @@ def test_watchlist_enrichment_scopes_ratings_and_bounds_prices(mock_get_db, mock
     ratings.get_latest_ratings.assert_called_once_with(["aapl"])
     price_sql = db.fetch_query.call_args_list[1].args[0]
     assert "INTERVAL '7 days'" in price_sql
+    assert_postgres_query_text(price_sql)
     assert db.fetch_query.call_count == 2
     assert items[0]["rating"] == "BUY"
     assert items[0]["latest_price"] == 12.5
     assert items[0]["description"]
+
+
+@patch("services.watchlist_service.get_db_client")
+def test_watchlist_price_fallback_sql_has_no_comment(mock_get_db):
+    added = datetime(2026, 1, 2)
+    db = MagicMock()
+    db.fetch_query.side_effect = [
+        ([], ["ticker", "close", "date"]),
+        ([("MSFT", 9.0, added)], ["ticker", "close", "date"]),
+    ]
+    mock_get_db.return_value = db
+
+    out = WatchlistService._latest_prices(["MSFT"])
+
+    assert out["MSFT"]["close"] == 9.0
+    recent_sql = db.fetch_query.call_args_list[0].args[0]
+    fallback_sql = db.fetch_query.call_args_list[1].args[0]
+    assert "INTERVAL '7 days'" in recent_sql
+    assert "bar_interval = '1d'" in fallback_sql
+    assert_postgres_query_text(recent_sql)
+    assert_postgres_query_text(fallback_sql)
+    assert db.fetch_query.call_args_list[1].args[1] == (["MSFT"],)
 
 
 @patch("services.watchlist_service.RatingsService")
