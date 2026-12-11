@@ -1,6 +1,7 @@
 """Programmatic AI score from 1–5 dimension ratings + this-week action cap."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -115,6 +116,66 @@ def weighted_raw_score(levels: Mapping[str, int]) -> float:
     for key, weight in DIMENSION_WEIGHTS.items():
         total += weight * map_level(levels.get(key))
     return total
+
+
+_CONSTRUCTION_LEVELS = re.compile(
+    r"fund\s+([1-5])\s*·\s*val\s+([1-5])\s*·\s*setup\s+([1-5])"
+    r"\s*·\s*mom\s+([1-5])\s*·\s*sent\s+([1-5])"
+)
+
+# A same-day deep may amend the morning score. A wider gap is called out
+# in the construction note and does not change the deep score.
+SAME_DAY_JUMP_THRESHOLD = 15
+
+_LABEL_TO_DIMENSION = {label: key for key, label in DIMENSION_LABELS.items()}
+
+
+def parse_construction_levels(text: str | None) -> dict[str, int] | None:
+    """Read fund/val/setup/mom/sent from a stored score-construction line."""
+    if not text:
+        return None
+    match = _CONSTRUCTION_LEVELS.search(text)
+    if match is None:
+        return None
+    labels = ("fund", "val", "setup", "mom", "sent")
+    return {
+        _LABEL_TO_DIMENSION[label]: int(match.group(index))
+        for index, label in enumerate(labels, start=1)
+    }
+
+
+def same_day_jump_note(
+    core_score: int | None,
+    deep_score: int | None,
+    core_levels: Mapping[str, int] | None,
+    deep_levels: Mapping[str, int] | None,
+) -> str | None:
+    """Describe a same-day core→deep gap larger than 15 points.
+
+    Returns None when the gap is 15 or smaller. The caller keeps the deep score.
+    """
+    if core_score is None or deep_score is None:
+        return None
+    try:
+        core = int(core_score)
+        deep = int(deep_score)
+    except (TypeError, ValueError):
+        return None
+    if abs(deep - core) <= SAME_DAY_JUMP_THRESHOLD:
+        return None
+    note = f"Same-day jump: core {core:+d} → deep {deep:+d}."
+    moved: list[str] = []
+    before = core_levels or {}
+    after = deep_levels or {}
+    for key, label in DIMENSION_LABELS.items():
+        old = before.get(key)
+        new = after.get(key)
+        if old is None or new is None or int(old) == int(new):
+            continue
+        moved.append(f"{label} {int(old)}→{int(new)}")
+    if moved:
+        return note + " Marks moved: " + ", ".join(moved) + "."
+    return note + " Morning component marks were not available."
 
 
 def composite_score(

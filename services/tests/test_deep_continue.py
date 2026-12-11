@@ -188,6 +188,99 @@ def test_continue_deep_from_core_skips_core_llm_gathers_and_omits_report_id():
     sent.assert_not_called()
 
 
+def _do_not_cancel() -> bool:
+    return 0 == 1
+
+
+def test_continue_deep_carries_core_sentiment_and_morning_marks():
+    """Same-day deep starts from the core sentiment factor and the morning 1-5s."""
+    from services.analysis_service import AnalysisService
+
+    AnalysisService._instance = None
+    svc = AnalysisService()
+    core = {
+        "id": 8,
+        "ticker": "NVDA",
+        "sections": {"fundamentals": "fund", "sentiment": "50% bullish"},
+        "factor_scores": {"value": 100, "sentiment": 50},
+        "live_price": 130.87,
+        "rating": {
+            "score": 50,
+            "rating": "BUY",
+            "reasoning": (
+                "### Score construction\n"
+                "Score construction: fund 5 · val 5 · setup 3 · mom 2 · sent 4 "
+                "· hold → +50 BUY\n"
+            ),
+        },
+    }
+    seen: dict = {}
+
+    def _passthrough(state):
+        return {}
+
+    def _decision(state):
+        seen["state"] = state
+        return {"rating": "HOLD", "score": 8, "decision_ok": True}
+
+    with (
+        patch("services.analysis_service.gather_prices", side_effect=_passthrough),
+        patch("services.analysis_service.gather_catalysts", side_effect=_passthrough),
+        patch("services.analysis_service.gather_flows", side_effect=_passthrough),
+        patch("services.analysis_service.gather_policy", side_effect=_passthrough),
+        patch("services.analysis_service.gather_lockup", side_effect=_passthrough),
+        patch("services.analysis_service.run_kronos", side_effect=_passthrough),
+        patch("services.analysis_service.debate", side_effect=_passthrough),
+        patch("services.analysis_service.synthesize_decision", side_effect=_decision),
+        patch("services.analysis_service.persist_report", return_value={"report_id": 1}),
+    ):
+        svc._continue_deep_from_core(core, should_cancel=_do_not_cancel)
+
+    state = seen["state"]
+    assert state["sentiment_data"]["stocktwits"]["bullish_pct"] == 50
+    assert state["core_baseline"]["score"] == 50
+    assert state["core_baseline"]["levels"]["fundamental_health"] == 5
+    assert state["core_baseline"]["levels"]["sentiment_and_news"] == 4
+
+
+def test_continue_deep_keeps_fresh_sentiment_when_a_node_gathers_it():
+    from services.analysis_service import AnalysisService
+
+    AnalysisService._instance = None
+    svc = AnalysisService()
+    core = {
+        "id": 9,
+        "ticker": "NVDA",
+        "sections": {},
+        "factor_scores": {"sentiment": 50},
+        "live_price": 130.0,
+        "rating": {"score": 50, "reasoning": ""},
+    }
+    seen: dict = {}
+
+    def _prices(state):
+        return {"sentiment_data": {"stocktwits": {"bullish_pct": 80, "total": 12}}}
+
+    def _decision(state):
+        seen["bullish"] = state["sentiment_data"]["stocktwits"]["bullish_pct"]
+        return {"rating": "HOLD", "score": 8}
+
+    with (
+        patch("services.analysis_service.gather_prices", side_effect=_prices),
+        patch("services.analysis_service.gather_catalysts", return_value={}),
+        patch("services.analysis_service.gather_flows", return_value={}),
+        patch("services.analysis_service.gather_policy", return_value={}),
+        patch("services.analysis_service.gather_lockup", return_value={}),
+        patch("services.analysis_service.run_kronos", return_value={}),
+        patch("services.analysis_service.debate", return_value={}),
+        patch("services.analysis_service.synthesize_decision", side_effect=_decision),
+        patch("services.analysis_service.persist_report", return_value={"report_id": 1}),
+    ):
+        svc._continue_deep_from_core(core, should_cancel=_do_not_cancel)
+
+    assert seen["bullish"] == 80
+
+
 def test_maybe_auto_enqueue_deep_when_abs_score_ge_30():
     from services.job_queue_service import JobQueueService
 

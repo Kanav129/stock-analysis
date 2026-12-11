@@ -50,6 +50,9 @@ class ResearchState(TypedDict, total=False):
     calibration_note: str
     # Core-only audit: whether the decision model asked for a deep dive.
     deep_request: dict[str, Any]
+    # Same-day deep continue: morning core score and 1–5 marks. Absent on a
+    # fresh deep run. The decision may amend these; they are not a freeze.
+    core_baseline: dict[str, Any]
 
     # ── Section markdown (for frontend rendering) ──
     sections_markdown: Annotated[dict[str, str], merge_dicts]
