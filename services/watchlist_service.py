@@ -7,8 +7,10 @@ from services.ratings_service import RatingsService
 
 
 class WatchlistService:
-    def list_items(self) -> list[dict[str, Any]]:
+    def list_items(self, *, enrich: bool = True) -> list[dict[str, Any]]:
         items = self._fetch_items()
+        if not enrich:
+            return items
         return self._enrich_items(items)
 
     def _fetch_items(self) -> list[dict[str, Any]]:
@@ -30,11 +32,15 @@ class WatchlistService:
 
         tickers = [item["ticker"] for item in items]
         price_map = self._latest_prices(tickers)
-        rating_map = {r["ticker"]: r for r in RatingsService().get_latest_ratings()}
+        # Scope ratings to this list. An unfiltered get_latest_ratings() reads every ticker.
+        rating_map = {
+            str(r.get("ticker", "")).upper(): r
+            for r in RatingsService().get_latest_ratings(tickers)
+        }
 
         for item in items:
             ticker = item["ticker"]
-            rating = rating_map.get(ticker)
+            rating = rating_map.get(str(ticker).upper())
             price = price_map.get(ticker)
 
             item["rating"] = rating["rating"] if rating else None
@@ -64,16 +70,43 @@ class WatchlistService:
 
     @staticmethod
     def _latest_prices(tickers: list[str]) -> dict[str, dict[str, Any]]:
+        """Latest close per ticker, bounded like QuotesService.
+
+        Unbounded ``ORDER BY bar_ts DESC`` scanned every intraday bar.
+        """
+        if not tickers:
+            return {}
         db = get_db_client()
         rows, cols = db.fetch_query(
             """
             SELECT DISTINCT ON (ticker) ticker, close, bar_ts AS date
             FROM stock_data
             WHERE ticker = ANY(%s)
+              AND close IS NOT NULL
+              AND bar_ts >= NOW() - INTERVAL '7 days'
             ORDER BY ticker, bar_ts DESC
             """,
             (tickers,),
         )
+        result = WatchlistService._price_rows(rows, cols)
+        missing = [ticker for ticker in tickers if ticker not in result]
+        if missing:
+            fallback_rows, fallback_cols = db.fetch_query(
+                """
+                SELECT DISTINCT ON (ticker) ticker, close, bar_ts AS date
+                FROM stock_data  # pragma: allowlist secret
+                WHERE ticker = ANY(%s)
+                  AND bar_interval = '1d'
+                  AND close IS NOT NULL
+                ORDER BY ticker, bar_ts DESC
+                """,
+                (missing,),
+            )
+            result.update(WatchlistService._price_rows(fallback_rows, fallback_cols))
+        return result
+
+    @staticmethod
+    def _price_rows(rows: list[Any], cols: list[str]) -> dict[str, dict[str, Any]]:
         result: dict[str, dict[str, Any]] = {}
         for row in rows:
             record = dict(zip(cols, row))

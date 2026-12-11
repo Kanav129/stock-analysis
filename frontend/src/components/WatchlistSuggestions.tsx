@@ -28,7 +28,7 @@ export function WatchlistSuggestions({
   const guest = isGuest();
   const suggestionsQ = useQuery({
     queryKey: ['watchlist-suggestions'],
-    queryFn: api.getWatchlistSuggestions,
+    queryFn: () => api.getWatchlistSuggestions(),
     staleTime: 30_000,
   });
 

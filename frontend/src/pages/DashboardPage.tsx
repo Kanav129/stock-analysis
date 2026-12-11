@@ -22,8 +22,10 @@ import { useLivePriceRefresh } from '../hooks/useLivePriceRefresh';
 import { useUsRegularSession } from '../hooks/useUsRegularSession';
 import { isUsRegularSession } from '../lib/usMarketHours';
 import { patchDeskCache, readDeskCache } from '../lib/deskCache';
+import { GUEST_DESK_SNAPSHOT_KEY } from '../lib/guestDeskPrefetch';
+import { sessionSnapshotUsable, snapshotHasPrivateFields } from '../lib/guestDeskPrivacy';
 import { scoreTextClass } from '../lib/reportDepth';
-import { isGuest } from '../auth';
+import { getAuthRole, isGuest } from '../auth';
 
 const MARKET_TICKERS = ['SPY', 'QQQ', 'IWM', 'DIA'];
 /** Heatmap prefers watchlist; holdings fill remaining slots up to this cap. */
@@ -44,6 +46,12 @@ const CALL_PRIORITY: Record<Rating, number> = {
 
 const DESK_STALE_MS = 60_000;
 const sessionCache = typeof sessionStorage !== 'undefined' ? readDeskCache() : null;
+
+function roleSnapshot(role: 'admin' | 'guest'): { snapshot: DeskSnapshot; at: number } | undefined {
+  if (!sessionCache?.snapshot || sessionCache.role !== role) return undefined;
+  if (!sessionSnapshotUsable(role, sessionCache.snapshot)) return undefined;
+  return { snapshot: sessionCache.snapshot as DeskSnapshot, at: sessionCache.at };
+}
 
 /** Keep last successful payload visible while a slow refetch waits on the API. */
 function keepPrevious<T>(previousData: T | undefined) {
@@ -121,23 +129,58 @@ export function DashboardPage() {
   // Off-hours prices don't move — full snapshot poll only during US RTH when idle.
   // Jobs keep updating via useSyncKeepAlive; manual sync invalidates snapshot on complete.
   const snapshotPollMs = deskBusy || !marketOpen ? false : DESK_STALE_MS;
+  const savedForRole = roleSnapshot(guest ? 'guest' : 'admin');
 
-  const deskQ = useQuery({
-    queryKey: ['desk-snapshot'],
+  // Subscribe so a login-page prefetch that finishes after mount can paint.
+  // Disabled for admin so this key is never refetched with the admin token.
+  const guestSnap = useQuery({
+    queryKey: GUEST_DESK_SNAPSHOT_KEY,
+    queryFn: async () => {
+      if (getAuthRole() !== 'guest') {
+        const cached = qc.getQueryData<DeskSnapshot>(GUEST_DESK_SNAPSHOT_KEY);
+        if (cached && !snapshotHasPrivateFields(cached)) return cached;
+        throw new Error('Guest desk prefetch is not available');
+      }
+      const snap = await api.getDeskSnapshot();
+      if (snapshotHasPrivateFields(snap)) {
+        throw new Error('Refusing to cache a desk snapshot that still has portfolio fields');
+      }
+      seedDeskCaches(qc, snap);
+      return snap;
+    },
+    enabled: guest,
+    staleTime: DESK_STALE_MS,
+    refetchInterval: guest ? snapshotPollMs : false, // pragma: allowlist secret
+    placeholderData: guest ? keepPrevious : undefined,
+    initialData: guest ? savedForRole?.snapshot : undefined,
+    initialDataUpdatedAt: guest ? savedForRole?.at : undefined,
+    retry: 3,
+    retryDelay: (n) => Math.min(1000 * 2 ** n, 8000),
+  });
+
+  const guestPlaceholder =
+    !guest && guestSnap.data && !snapshotHasPrivateFields(guestSnap.data)
+      ? guestSnap.data
+      : undefined;
+
+  const adminSnap = useQuery({
+    queryKey: ['desk-snapshot', 'admin'],
     queryFn: async () => {
       const snap = await api.getDeskSnapshot();
       seedDeskCaches(qc, snap);
       return snap;
     },
+    enabled: !guest,
     staleTime: DESK_STALE_MS,
-    refetchInterval: snapshotPollMs,
-    placeholderData: keepPrevious,
-    initialData: sessionCache?.snapshot as DeskSnapshot | undefined,
-    initialDataUpdatedAt: sessionCache?.snapshot ? sessionCache.at : undefined,
-    // Recover after local API restarts (Vite returns 502 while uvicorn is down).
+    refetchInterval: guest ? false : snapshotPollMs, // pragma: allowlist secret
+    placeholderData: guest ? undefined : (guestPlaceholder ?? keepPrevious),
+    initialData: guest ? undefined : savedForRole?.snapshot,
+    initialDataUpdatedAt: guest ? undefined : savedForRole?.at,
     retry: 3,
     retryDelay: (n) => Math.min(1000 * 2 ** n, 8000),
   });
+
+  const deskQ = guest ? guestSnap : adminSnap;
 
   const wasRunning = useRef(false);
   useEffect(() => {
@@ -153,8 +196,11 @@ export function DashboardPage() {
   }, [analysisQ.data?.running, qc]);
 
   useEffect(() => {
-    if (deskQ.data) patchDeskCache({ snapshot: deskQ.data });
-  }, [deskQ.data]);
+    if (!deskQ.data || deskQ.isPlaceholderData) return;
+    const role = guest ? 'guest' : 'admin';
+    if (!sessionSnapshotUsable(role, deskQ.data)) return;
+    patchDeskCache({ snapshot: deskQ.data, role });
+  }, [deskQ.data, deskQ.isPlaceholderData, guest]);
 
   const holdings = deskQ.data?.holdings.holdings ?? [];
   const holdingsTickers = holdings.map((h) => h.ticker);
@@ -228,6 +274,7 @@ export function DashboardPage() {
   }, [ratings, holdingsTickers, watchItems]);
 
   const deskPending = deskQ.isLoading && !deskQ.data;
+  const portfolioPending = !guest && (deskPending || deskQ.isPlaceholderData);
   const deskError = deskQ.isError && !deskQ.data;
 
   const syncAt =
@@ -280,7 +327,7 @@ export function DashboardPage() {
         className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5 border-b border-[var(--gridline)] pb-2"
         aria-label="Portfolio summary"
       >
-        {guest ? null : deskPending ? (
+        {guest ? null : portfolioPending ? (
           <LoadingState
             label="Loading portfolio…"
             compact
@@ -380,6 +427,7 @@ export function DashboardPage() {
                 holdings={holdings}
                 ratings={ratings}
                 quotes={quotes}
+                redactPersonal={deskQ.isPlaceholderData}
               />
             )}
           </Panel>

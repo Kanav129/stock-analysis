@@ -5,6 +5,7 @@ import { Layout } from './components/Layout';
 import { RequireAuth } from './components/RequireAuth';
 import { PageFallback } from './components/Skeleton';
 import { PrivacyModeProvider } from './privacy';
+import { useGuestDeskPrefetch } from './hooks/useGuestDeskPrefetch';
 
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
@@ -40,9 +41,15 @@ const queryClient = new QueryClient({
   },
 });
 
+function GuestDeskWarmup() {
+  useGuestDeskPrefetch();
+  return null;
+}
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
+      <GuestDeskWarmup />
       <PrivacyModeProvider>
         <BrowserRouter>
           <Routes>

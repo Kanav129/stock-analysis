@@ -1,4 +1,4 @@
-import { clearAuthToken, getAuthToken } from '../auth';
+import { clearAuthToken, getAuthToken, unauthorizedShouldClearSession } from '../auth';
 
 /** Local Vite proxies `/api` → backend. Production uses full Render URL. */
 const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
@@ -29,29 +29,60 @@ export type LlmUsageDaily = {
   total_tokens: number;
 };
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+/** Pull a prefetch token without treating a React Query context object as one. */
+function explicitAuthToken(
+  auth: { authToken?: string | null } | null | undefined,
+): string | null | undefined {
+  if (!auth || typeof auth !== 'object' || !('authToken' in auth)) return undefined;
+  return auth.authToken;
+}
+
+function authHeaders(
+  options: RequestInit | undefined,
+  authToken: string | null | undefined,
+): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options?.headers as Record<string, string> | undefined),
   };
-  const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  const token = authToken === undefined ? getAuthToken() : authToken;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function rejectUnauthorized(
+  res: Response,
+  authToken: string | null | undefined,
+): Promise<never> | null {
+  if (res.status !== 401) return null;
+  if (unauthorizedShouldClearSession(authToken, getAuthToken())) {
+    clearAuthToken();
+    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+      window.location.assign('/login');
+    }
   }
+  return res
+    .json()
+    .catch(() => ({ detail: 'Unauthorized' }))
+    .then((err) => {
+      throw new Error(formatApiError(err, 'Unauthorized'));
+    });
+}
+
+async function request<T>(
+  path: string,
+  options?: RequestInit,
+  authToken?: string | null,
+): Promise<T> {
+  const headers = authHeaders(options, authToken);
 
   const res = await fetch(`${BASE}${path}`, {
     ...options,
     headers,
   });
 
-  if (res.status === 401) {
-    clearAuthToken();
-    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
-      window.location.assign('/login');
-    }
-    const err = await res.json().catch(() => ({ detail: 'Unauthorized' }));
-    throw new Error(formatApiError(err, 'Unauthorized'));
-  }
+  const unauthorized = rejectUnauthorized(res, authToken);
+  if (unauthorized) return unauthorized;
 
   if (!res.ok) {
     if (res.status === 502 || res.status === 503 || res.status === 504) {
@@ -66,15 +97,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 /** Like `request`, but returns null on 404 instead of throwing. */
-async function requestOptional<T>(path: string, options?: RequestInit): Promise<T | null> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options?.headers as Record<string, string> | undefined),
-  };
-  const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+async function requestOptional<T>(
+  path: string,
+  options?: RequestInit,
+  authToken?: string | null,
+): Promise<T | null> {
+  const headers = authHeaders(options, authToken);
 
   const res = await fetch(`${BASE}${path}`, {
     ...options,
@@ -83,14 +111,8 @@ async function requestOptional<T>(path: string, options?: RequestInit): Promise<
 
   if (res.status === 404) return null;
 
-  if (res.status === 401) {
-    clearAuthToken();
-    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
-      window.location.assign('/login');
-    }
-    const err = await res.json().catch(() => ({ detail: 'Unauthorized' }));
-    throw new Error(formatApiError(err, 'Unauthorized'));
-  }
+  const unauthorized = rejectUnauthorized(res, authToken);
+  if (unauthorized) return unauthorized;
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -131,8 +153,12 @@ export const api = {
     request<{ ok: boolean; auth_required: boolean; role: 'guest'; token: string }>('/auth/guest', {
       method: 'POST',
     }),
-  getDeskSnapshot: () =>
-    request<import('./types').DeskSnapshot>('/desk/snapshot'),
+  getDeskSnapshot: (auth?: { authToken?: string | null }) =>
+    request<import('./types').DeskSnapshot>(
+      '/desk/snapshot',
+      undefined,
+      explicitAuthToken(auth),
+    ),
   getHoldings: () =>
     request<{
       holdings: import('./types').Holding[];
@@ -207,11 +233,19 @@ export const api = {
   /** Unauthenticated; used to keep the Render free dyno awake during long syncs. */
   health: () => request<{ status: string }>('/health'),
   getAnalysisStatus: () => request<import('./types').AnalysisProgress>('/analysis/status'),
-  getDirectionalSuccess: () =>
-    request<import('./types').DirectionalSuccess>('/analysis/outcomes/directional'),
-  getJobs: (opts?: { lite?: boolean }) => {
+  getDirectionalSuccess: (auth?: { authToken?: string | null }) =>
+    request<import('./types').DirectionalSuccess>(
+      '/analysis/outcomes/directional',
+      undefined,
+      explicitAuthToken(auth),
+    ),
+  getJobs: (opts?: { lite?: boolean; authToken?: string | null }) => {
     const q = opts?.lite ? '?lite=1' : '';
-    return request<import('./types').JobsSnapshot>(`/jobs${q}`);
+    return request<import('./types').JobsSnapshot>(
+      `/jobs${q}`,
+      undefined,
+      explicitAuthToken(opts),
+    );
   },
   enqueueJobs: (
     jobType: 'core_analysis' | 'deep_dive' | 'rescore',
@@ -249,8 +283,12 @@ export const api = {
     body: JSON.stringify({ ticker, notes }),
   }),
   removeWatchlist: (ticker: string) => request<{ removed: string }>(`/watchlist/${ticker}`, { method: 'DELETE' }),
-  getWatchlistSuggestions: () =>
-    request<{ items: import('./types').WatchlistSuggestion[] }>('/watchlist/suggestions'),
+  getWatchlistSuggestions: (auth?: { authToken?: string | null }) =>
+    request<{ items: import('./types').WatchlistSuggestion[] }>(
+      '/watchlist/suggestions',
+      undefined,
+      explicitAuthToken(auth),
+    ),
   getWatchlistSuggestion: (ticker: string) =>
     request<import('./types').WatchlistSuggestion>(
       `/watchlist/suggestions/${encodeURIComponent(ticker)}`,
